@@ -31,12 +31,16 @@ export async function POST(req: NextRequest) {
             if (currentKey) {
                 const rotated = serverEnclave.checkAndRotate(currentKey);
                 if (rotated) {
-                    console.log(`[Check] Rotate triggered for ${currentKey} -> ${rotated}`);
                     currentKey = rotated;
                 }
             }
 
-            // 3. Return the (possibly new) status
+            // 3. An old key must not buy the new one: only its owner may see it
+            if (currentKey && currentKey !== key && !serverEnclave.isOwner(currentKey, enclaveKey)) {
+                continue;
+            }
+
+            // 4. Return the (possibly new) status
             if (currentKey) {
                 provisioned.push(currentKey); // Add the CURRENT key
                 if (currentKey !== key) {

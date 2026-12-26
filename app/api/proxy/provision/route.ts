@@ -15,7 +15,7 @@ export async function POST(req: NextRequest) {
         serverEnclave.setSessionKey(enclaveKey, enclaveOwner);
 
         const body = await req.json();
-        const { pribadoKey, realKey, provider, rotationInterval, webhookUrl } = body;
+        const { pribadoKey, realKey, provider, rotationInterval, webhookUrl, targetUrl } = body;
 
         if (!pribadoKey || !realKey) {
             return NextResponse.json({ error: 'Missing pribadoKey or realKey' }, { status: 400 });
@@ -27,7 +27,8 @@ export async function POST(req: NextRequest) {
             realKey.trim(),
             (provider || 'unknown').trim().toLowerCase(),
             rotationInterval || 0,
-            webhookUrl
+            webhookUrl,
+            targetUrl
         );
 
         return NextResponse.json({ success: true });

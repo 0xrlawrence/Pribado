@@ -6,6 +6,7 @@ import db from './db';
 import { notificationService } from './notificationService';
 import { auditService } from './auditService';
 import { roflCoreServer, ROFLServerEncryptedBlob } from './roflCoreServer';
+import { httpsOrigin, supabaseOriginFromKey } from './proxyTarget';
 
 interface EnclaveEntry {
     id: string; // pribadoKey
@@ -189,13 +190,23 @@ class ServerEnclave {
         realKey: string,
         provider: string,
         rotationInterval: number = 0,
-        webhookUrl?: string
+        webhookUrl?: string,
+        targetUrl?: string
     ) {
         if (!pribadoKey.startsWith('priv_')) {
             throw new Error('Invalid Pribado Key format');
         }
         if (!sessionKey || !sessionOwner) {
             throw new Error('Enclave not unlocked');
+        }
+
+        // Tie a Supabase key to one project now, so callers cannot choose where it goes
+        let targetOrigin: string | null = null;
+        if (provider === 'supabase') {
+            targetOrigin = targetUrl ? httpsOrigin(targetUrl) : supabaseOriginFromKey(realKey);
+            if (!targetOrigin) {
+                throw new Error('Supabase needs your https project URL, e.g. https://your-project.supabase.co');
+            }
         }
 
         // Use ROFL TEE encryption if available
@@ -221,8 +232,9 @@ class ServerEnclave {
         db.prepare(`
             INSERT INTO secrets (
                 id, id_hash, owner, provider, encrypted_data, created_at, last_rotated, 
-                rotation_interval, webhook_url, origin_key, origin_key_hash, history, rofl_encrypted
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                rotation_interval, webhook_url, origin_key, origin_key_hash, history, rofl_encrypted,
+                target_url, owner_proof
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(
             encryptedPribadoKey,
             pribadoKeyHash,
@@ -236,7 +248,9 @@ class ServerEnclave {
             encryptedPribadoKey,
             pribadoKeyHash,
             '[]',
-            roflEncryptedJson
+            roflEncryptedJson,
+            targetOrigin,
+            hashPribadoKey(sessionKey)
         );
 
         console.log(`[Enclave] Provisioned ${maskPribadoKey(pribadoKey)} (${provider}) for ${sessionOwner}`);
@@ -301,6 +315,29 @@ class ServerEnclave {
         return null;
     }
 
+    // What a key was activated for. Supabase keys saved before addresses were
+    // stored fall back to the project named inside the key.
+    static getBinding(pribadoKey: string): { provider: string; targetUrl: string | null } | null {
+        const entry = db.prepare('SELECT provider, target_url FROM secrets WHERE id_hash = ?')
+            .get(hashPribadoKey(pribadoKey)) as { provider: string; target_url: string | null } | undefined;
+        if (!entry) return null;
+
+        let targetUrl = entry.target_url;
+        if (!targetUrl && entry.provider === 'supabase') {
+            targetUrl = supabaseOriginFromKey(this.getRealKey(pribadoKey) || '');
+        }
+        return { provider: entry.provider, targetUrl };
+    }
+
+    // True if this is the wallet-derived enclave key that activated the Pribado key.
+    // Keys activated before proofs were stored have none, so this is false for them.
+    static isOwner(pribadoKey: string, enclaveKey: string | null): boolean {
+        if (!enclaveKey) return false;
+        const entry = db.prepare('SELECT owner_proof FROM secrets WHERE id_hash = ?')
+            .get(hashPribadoKey(pribadoKey)) as { owner_proof: string | null } | undefined;
+        return !!entry?.owner_proof && entry.owner_proof === hashPribadoKey(enclaveKey);
+    }
+
     static checkAndRotate(pribadoKey: string): string | null {
         if (!sessionKey) return null;
 
@@ -334,8 +371,9 @@ class ServerEnclave {
             db.prepare(`
                 INSERT INTO secrets (
                     id, id_hash, owner, provider, encrypted_data, created_at, last_rotated, 
-                    rotation_interval, webhook_url, origin_key, origin_key_hash, history, rofl_encrypted
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    rotation_interval, webhook_url, origin_key, origin_key_hash, history, rofl_encrypted,
+                    target_url, owner_proof
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 encryptedNewKey,
                 newKeyHash,
@@ -349,7 +387,9 @@ class ServerEnclave {
                 entry.origin_key,
                 entry.origin_key_hash,
                 newHistoryJson,
-                entry.rofl_encrypted
+                entry.rofl_encrypted,
+                entry.target_url,
+                entry.owner_proof
             );
         });
         move();

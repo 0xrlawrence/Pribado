@@ -13,8 +13,17 @@ if (!fs.existsSync(DATA_DIR)) {
 
 const db = new Database(DB_PATH);
 
-// Enable WAL mode for better concurrency
-db.pragma('journal_mode = WAL');
+// Enable WAL mode for better concurrency. SQLite can report "locked" here without
+// waiting when several processes open a new database at once, as `next build` does.
+for (let attempt = 1; ; attempt++) {
+    try {
+        db.pragma('journal_mode = WAL');
+        break;
+    } catch (error) {
+        if ((error as { code?: string }).code !== 'SQLITE_BUSY' || attempt === 50) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+}
 
 // Initialize Schema
 const initSchema = () => {
@@ -37,7 +46,9 @@ const initSchema = () => {
             origin_key TEXT,
             origin_key_hash TEXT,
             history TEXT,
-            rofl_encrypted TEXT
+            rofl_encrypted TEXT,
+            target_url TEXT,
+            owner_proof TEXT
         )
     `);
 
@@ -202,6 +213,8 @@ const initSchema = () => {
     const migrations = [
         `ALTER TABLE secrets ADD COLUMN id_hash TEXT UNIQUE`,
         `ALTER TABLE secrets ADD COLUMN origin_key_hash TEXT`,
+        `ALTER TABLE secrets ADD COLUMN target_url TEXT`,
+        `ALTER TABLE secrets ADD COLUMN owner_proof TEXT`,
     ];
 
     for (const migration of migrations) {

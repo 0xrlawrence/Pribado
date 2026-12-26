@@ -89,6 +89,7 @@ export default function PrivateApi() {
     const [provisionModal, setProvisionModal] = useState<{ show: boolean; key: VaultSecret | null }>({ show: false, key: null });
     const [rotationInterval, setRotationInterval] = useState('none');
     const [webhookUrl, setWebhookUrl] = useState('');
+    const [supabaseUrl, setSupabaseUrl] = useState('');
 
     // Rotation intervals
     const ROTATION_OPTIONS = [
@@ -314,6 +315,7 @@ export default function PrivateApi() {
 
     const handleProvision = async (key: VaultSecret) => {
         // Show provision modal instead of directly provisioning
+        setSupabaseUrl(''); // never carry one key's address over to another
         setProvisionModal({ show: true, key });
         setRotationInterval('none');
         setWebhookUrl('');
@@ -386,7 +388,8 @@ export default function PrivateApi() {
                     realKey: key.password,
                     provider: key.username,
                     rotationInterval: rotationMs,
-                    webhookUrl
+                    webhookUrl,
+                    targetUrl: key.username.trim().toLowerCase() === 'supabase' ? supabaseUrl.trim() : undefined
                 })
             });
             const result = await response.json();
@@ -407,7 +410,6 @@ export default function PrivateApi() {
                         }
                     }));
                 }
-                setProvisionModal({ show: false, key: null });
                 setProvisionModal({ show: false, key: null });
                 // Show toast instead of alert
                 setToast({ show: true, key: proxyId, copied: false });
@@ -694,6 +696,22 @@ export default function PrivateApi() {
                             <div className="p-4 space-y-4">
                                 {!provisionedKeys.has(provisionModal.key.id) && (
                                     <>
+                                        {provisionModal.key.username.trim().toLowerCase() === 'supabase' && (
+                                            <div>
+                                                <label htmlFor="supabase-url" className="block text-xs font-medium text-zinc-400 mb-1.5">Supabase Project URL</label>
+                                                <input
+                                                    id="supabase-url"
+                                                    type="url"
+                                                    placeholder="https://your-project.supabase.co"
+                                                    value={supabaseUrl}
+                                                    onChange={(e) => setSupabaseUrl(e.target.value)}
+                                                    className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-xs text-zinc-300 focus:outline-none focus:border-emerald-500/50"
+                                                />
+                                                <p className="text-[10px] text-zinc-500 mt-1">
+                                                    Your key will only be sent here. Required for keys starting with sb_.
+                                                </p>
+                                            </div>
+                                        )}
                                         <div>
                                             <label className="block text-xs font-medium text-zinc-400 mb-1.5">Auto-Rotation (Optional)</label>
                                             <select

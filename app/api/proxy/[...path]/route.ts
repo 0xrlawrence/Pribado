@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { serverEnclave } from '@/services/serverEnclave';
 import { auditService } from '@/services/auditService';
+import { httpsOrigin, resolveRoute } from '@/services/proxyTarget';
 
 export async function POST(req: NextRequest, segmentData: { params: Promise<{ path: string[] }> }) {
     const params = await segmentData.params;
@@ -11,23 +12,6 @@ export async function GET(req: NextRequest, segmentData: { params: Promise<{ pat
     const params = await segmentData.params;
     return handleProxy(req, params.path);
 }
-
-const PROVIDER_URLS: Record<string, string> = {
-    'openai': 'https://api.openai.com',
-    'anthropic': 'https://api.anthropic.com/v1',
-    'google': 'https://generativelanguage.googleapis.com/v1beta',
-    'groq': 'https://api.groq.com/openai',
-    'mistral': 'https://api.mistral.ai',
-    'deepseek': 'https://api.deepseek.com',
-    'qwen': 'https://dashscope-intl.aliyuncs.com/compatible-mode',
-    'openrouter': 'https://openrouter.ai/api',
-    'brave': 'https://api.search.brave.com/res/v1',
-    'tavily': 'https://api.tavily.com',
-    'exa': 'https://api.exa.ai',
-    'serper': 'https://google.serper.dev',
-    'supabase': 'DYNAMIC',  // Special: uses x-supabase-url header
-    'default': 'https://api.openai.com/v1'
-};
 
 async function handleProxy(req: NextRequest, pathSegments: string[]) {
     try {
@@ -51,43 +35,44 @@ async function handleProxy(req: NextRequest, pathSegments: string[]) {
             return NextResponse.json({ error: 'Missing or invalid Pribado Key' }, { status: 401 });
         }
 
-        const rotatedKey = serverEnclave.checkAndRotate(pribadoKey);
-        if (rotatedKey) {
+        // SECURITY: never return the new key here. Whoever holds the old one would get it.
+        if (serverEnclave.checkAndRotate(pribadoKey)) {
             return NextResponse.json({
                 error: 'Key has been rotated',
-                message: 'Your Pribado key was rotated. Check your webhook or dashboard for the new key.',
-                newKey: rotatedKey
+                message: 'Your Pribado key was rotated. Check your webhook or dashboard for the new key.'
             }, { status: 401 });
         }
 
-        const realKey = serverEnclave.getRealKey(pribadoKey);
+        const route = resolveRoute(pathSegments);
+        const binding = serverEnclave.getBinding(pribadoKey);
+        const realKey = binding && serverEnclave.getRealKey(pribadoKey);
 
-        if (!realKey) {
+        if (!binding || !realKey) {
             return NextResponse.json({
                 error: 'Enclave context missing. Please re-provision this key via the dashboard.'
             }, { status: 403 });
         }
 
-        const providerKey = pathSegments[0];
-        let targetBase = PROVIDER_URLS[providerKey];
-        let upstreamPath = '';
-
-        if (targetBase) {
-            upstreamPath = pathSegments.slice(1).join('/');
-        } else {
-            targetBase = PROVIDER_URLS['default'];
-            upstreamPath = pathSegments.join('/');
+        // SECURITY: the real key only ever goes to the provider it was activated for
+        const providerKey = route.provider;
+        if (binding.provider !== providerKey) {
+            return NextResponse.json({ error: `This key was not activated for ${providerKey}` }, { status: 403 });
         }
 
-        // Handle Supabase dynamic URL
-        if (providerKey === 'supabase') {
-            const supabaseUrl = req.headers.get('x-supabase-url');
-            if (!supabaseUrl) {
-                return NextResponse.json({ error: 'Missing x-supabase-url header for Supabase requests' }, { status: 400 });
-            }
-            targetBase = supabaseUrl.replace(/\/$/, ''); // Remove trailing slash
+        const targetBase = route.baseUrl ?? binding.targetUrl;
+        if (!targetBase) {
+            return NextResponse.json({
+                error: 'This Supabase key has no project URL. Deactivate it, then activate it again with one.'
+            }, { status: 403 });
         }
 
+        // The header is optional now. It can confirm the stored project, not change it.
+        const supabaseUrl = req.headers.get('x-supabase-url');
+        if (providerKey === 'supabase' && supabaseUrl && httpsOrigin(supabaseUrl) !== targetBase) {
+            return NextResponse.json({ error: 'x-supabase-url does not match the project of this key' }, { status: 400 });
+        }
+
+        const upstreamPath = route.path;
         let targetUrl = `${targetBase}/${upstreamPath}`;
         console.log(`[Proxy] Routing request to ${targetUrl}`);
 
@@ -182,7 +167,8 @@ async function handleProxy(req: NextRequest, pathSegments: string[]) {
         const res = await fetch(targetUrl, {
             method: req.method,
             headers: headers,
-            body: bodyText
+            body: bodyText,
+            redirect: 'manual' // a redirect could carry the key to another site
         });
 
         return new NextResponse(res.body, {
